@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
+
+import requests
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.rag_service import build_rag_service
+
+SUPPORTED_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".pdf"}
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 
 
 class ChatRequest(BaseModel):
@@ -44,8 +50,7 @@ allowed_origins = [
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins or ["*"],
-    allow_credentials=True,
+    allow_origins=allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -66,20 +71,39 @@ def documents() -> dict[str, Any]:
     return {
         "indexedDocuments": rag_service.document_count,
         "indexedChunks": rag_service.chunk_count,
+        "sources": rag_service.sources,
     }
 
 
+@app.delete("/documents/{name}")
+def delete_document(name: str) -> dict[str, Any]:
+    if not rag_service.delete_document(name):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"ok": True}
+
+
+@app.delete("/documents")
+def delete_all_documents() -> dict[str, Any]:
+    rag_service.reset_store()
+    return {"ok": True}
+
+
 @app.post("/ingest")
-async def ingest(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+def ingest(files: list[UploadFile] = File(...)) -> dict[str, Any]:
     if not files:
         raise HTTPException(status_code=400, detail="No files were provided.")
 
     payloads: list[tuple[str, bytes]] = []
     for file in files:
-        content = await file.read()
+        name = Path(file.filename or "uploaded-file").name
+        if Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(status_code=415, detail=f"Unsupported file type: {name}")
+        content = file.file.read(MAX_UPLOAD_BYTES + 1)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"{name} is too large.")
         if not content:
             continue
-        payloads.append((file.filename or "uploaded-file", content))
+        payloads.append((name, content))
 
     if not payloads:
         raise HTTPException(status_code=400, detail="All uploaded files were empty.")
@@ -88,6 +112,9 @@ async def ingest(files: list[UploadFile] = File(...)) -> dict[str, Any]:
         result = rag_service.ingest_documents(payloads)
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Failed to ingest documents: {error}") from error
+
+    if not result["ingestedChunks"]:
+        raise HTTPException(status_code=422, detail="No text could be read from the file(s).")
 
     return {
         "ok": True,
@@ -100,5 +127,10 @@ def chat(request: ChatRequest) -> ChatResponse:
     try:
         response = rag_service.chat(request.message, top_k=request.topK)
         return ChatResponse(**response)
+    except requests.RequestException as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Ollama did not answer. Check that it is running and the model is pulled.",
+        ) from error
     except Exception as error:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Failed to generate response: {error}") from error

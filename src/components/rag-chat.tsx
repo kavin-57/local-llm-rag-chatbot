@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type Source = {
   id: string;
@@ -32,12 +32,41 @@ export function RagChat() {
 
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  const apiUrl = useMemo(() => {
-    return process.env.NEXT_PUBLIC_RAG_API_URL ?? "http://127.0.0.1:8000";
-  }, []);
+  const [documents, setDocuments] = useState<string[]>([]);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const apiUrl = process.env.NEXT_PUBLIC_RAG_API_URL ?? "http://127.0.0.1:8000";
 
-  const scrollToBottom = () => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  const loadDocuments = useCallback(async () => {
+    try {
+      const response = await fetch(`${apiUrl}/documents`);
+      const body = (await response.json()) as { sources: string[] };
+      setDocuments(body.sources);
+    } catch {
+      setError("Cannot reach the backend. Is it running?");
+    }
+  }, [apiUrl]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set after the fetch
+    void loadDocuments();
+  }, [loadDocuments]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [messages, isAsking]);
+
+  const removeDocument = async (name?: string) => {
+    if (!window.confirm(name ? `Remove "${name}"?` : "Remove all documents?")) return;
+    const path = name ? `/documents/${encodeURIComponent(name)}` : "/documents";
+    try {
+      await fetch(`${apiUrl}${path}`, { method: "DELETE" });
+      setStatus(name ? `Removed ${name}.` : "Removed all documents.");
+    } catch {
+      setError("Could not remove. Is the backend running?");
+    }
+    await loadDocuments();
   };
 
   const uploadDocuments = async () => {
@@ -72,6 +101,8 @@ export function RagChat() {
         `Ingestion complete: ${body.ingestedDocuments} document(s), ${body.ingestedChunks} chunk(s) indexed.`
       );
       setSelectedFiles([]);
+      if (fileRef.current) fileRef.current.value = "";
+      await loadDocuments();
     } catch (uploadError) {
       const message = uploadError instanceof Error ? uploadError.message : "Upload failed.";
       setError(message);
@@ -91,7 +122,6 @@ export function RagChat() {
     setQuestion("");
     setError(null);
     setIsAsking(true);
-    scrollToBottom();
 
     try {
       const response = await fetch(`${apiUrl}/chat`, {
@@ -115,7 +145,6 @@ export function RagChat() {
       };
 
       setMessages((prev) => [...prev, assistantMessage]);
-      scrollToBottom();
     } catch (chatError) {
       const message = chatError instanceof Error ? chatError.message : "Chat failed.";
       setError(message);
@@ -128,7 +157,6 @@ export function RagChat() {
       ]);
     } finally {
       setIsAsking(false);
-      scrollToBottom();
     }
   };
 
@@ -136,7 +164,7 @@ export function RagChat() {
     <main className="min-h-screen bg-slate-950 text-slate-100">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 md:px-8">
         <header className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 backdrop-blur">
-          <p className="text-xs uppercase tracking-[0.18em] text-indigo-300">Task 2 • Local RAG</p>
+          <p className="text-xs uppercase tracking-[0.18em] text-indigo-300">Local RAG</p>
           <h1 className="mt-2 text-2xl font-semibold md:text-3xl">Local LLM Document Q&A Chatbot</h1>
           <p className="mt-3 max-w-3xl text-sm text-slate-300 md:text-base">
             Upload your documents, then ask questions. Answers are grounded by retrieved chunks from a local
@@ -154,6 +182,8 @@ export function RagChat() {
             </label>
             <input
               id="file-upload"
+              ref={fileRef}
+              accept=".txt,.md,.markdown,.csv,.json,.pdf"
               type="file"
               multiple
               className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-600 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-indigo-500"
@@ -179,6 +209,23 @@ export function RagChat() {
 
             <div className="mt-4 rounded-lg border border-slate-700 bg-slate-950 p-3 text-xs text-slate-300">{status}</div>
             {error && <p className="mt-3 text-xs text-rose-300">{error}</p>}
+
+            <h3 className="mt-5 text-sm font-semibold">Indexed documents ({documents.length})</h3>
+            <ul className="mt-2 space-y-1 text-xs text-slate-300">
+              {documents.map((name) => (
+                <li key={name} className="flex items-center justify-between gap-2">
+                  <span className="truncate">{name}</span>
+                  <button type="button" onClick={() => removeDocument(name)} className="text-rose-300 hover:text-rose-200">
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {documents.length > 1 && (
+              <button type="button" onClick={() => removeDocument()} className="mt-2 text-xs text-rose-300 underline">
+                Remove all
+              </button>
+            )}
           </aside>
 
           <section className="flex min-h-[60vh] flex-col rounded-2xl border border-slate-800 bg-slate-900">

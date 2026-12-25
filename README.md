@@ -1,62 +1,67 @@
 # Local LLM Document Q&A Chatbot (RAG)
 
-This project implements **Task 2** end-to-end:
+Upload documents and ask questions about them. Answers come with the passages they were based on. The language model, embeddings and search all run on your own computer.
 
-- Local open-source LLM hosted with **Ollama** (`llama3.2:1b`)
-- Document ingestion pipeline (chunking + embeddings + FAISS indexing)
-- Semantic retrieval and grounded answer generation with citations
-- Embeddings via **sentence-transformers** (`all-MiniLM-L6-v2`)
-- **FastAPI** backend APIs for ingestion/chat
-- Responsive **Next.js** chatbot UI that displays answer sources
+- **LLM:** `llama3.2:1b` on [Ollama](https://ollama.com)
+- **Embeddings:** `all-MiniLM-L6-v2` (sentence-transformers)
+- **Search:** FAISS
+- **Backend:** FastAPI
+- **Web page:** Next.js, React and Tailwind CSS
 
-## Architecture
+## How it works
 
-1. User uploads docs in Next.js UI
-2. Next.js calls FastAPI `/ingest`
-3. FastAPI extracts text, chunks it, embeds chunks, stores vectors in FAISS
-4. User asks question via Next.js UI
-5. FastAPI retrieves top-k semantic chunks from FAISS
-6. FastAPI prompts local Ollama model with only retrieved context
-7. Answer + source snippets are returned and displayed in UI
-
-## Backend Setup (FastAPI + Ollama)
-
-```bash
-# 1) start Ollama and pull model
-ollama pull llama3.2:1b
-ollama serve
-
-# 2) install backend deps
-python -m venv .venv
-source .venv/bin/activate
-pip install -r backend/requirements.txt
-
-# 3) run FastAPI
-uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+```
+upload -> extract text -> 180-word chunks -> embeddings -> FAISS
+question -> 4 closest chunks -> prompt to Ollama -> answer with [S1], [S2] citations
 ```
 
-## Frontend Setup (Next.js)
+## Run it
 
-```bash
+Needs Python 3.11 to 3.13, Node.js 20.9 or newer, and Ollama.
+
+```powershell
+ollama pull llama3.2:1b
+
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r backend/requirements.txt
+uvicorn backend.main:app
+```
+
+In a second terminal:
+
+```powershell
 npm install
 npm run dev
 ```
 
-The app uses:
+Open http://localhost:3000. The first upload downloads the embedding model, so it takes longer.
 
-```bash
-NEXT_PUBLIC_RAG_API_URL=http://127.0.0.1:8000
-```
+## API
 
-## API Endpoints
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health` | Index size and whether Ollama is reachable |
+| GET | `/documents` | Indexed documents |
+| POST | `/ingest` | Upload files (`.txt .md .markdown .csv .json .pdf`) |
+| POST | `/chat` | `{"message": "...", "topK": 4}` |
+| DELETE | `/documents/{name}` | Remove one document |
+| DELETE | `/documents` | Remove all |
 
-- `GET /health`
-- `GET /documents`
-- `POST /ingest` (multipart files)
-- `POST /chat` (`{ message, topK }`)
+## Configuration
+
+| Variable | Default |
+|---|---|
+| `OLLAMA_MODEL` | `llama3.2:1b` |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` |
+| `RAG_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` |
+| `RAG_DATA_DIR` | `backend/data` |
+| `MAX_UPLOAD_MB` | `20` |
+| `CORS_ORIGINS` | the local web page |
+| `NEXT_PUBLIC_RAG_API_URL` | `http://127.0.0.1:8000` (set in `.env.local`) |
 
 ## Notes
 
-- FAISS index and metadata are persisted under `backend/data/`.
-- Supported ingestion formats: `.txt`, `.md`, `.markdown`, `.csv`, `.json`, `.pdf`.
-- Answers are grounded and instructed to cite retrieved sources as `[S1]`, `[S2]`, etc.
+- There is no sign-in, so keep the servers on your own computer.
+- A 1B model is fast but can be wrong. Check the listed sources.
+- Scanned PDFs without a text layer cannot be read.

@@ -29,7 +29,7 @@ class RAGService:
     def __init__(
         self,
         *,
-        data_dir: str = "backend/data",
+        data_dir: str = str(Path(__file__).resolve().parent / "data"),
         embedding_model: str = "all-MiniLM-L6-v2",
         ollama_url: str = "http://127.0.0.1:11434",
         llm_model: str = "llama3.2:1b",
@@ -58,6 +58,32 @@ class RAGService:
     @property
     def chunk_count(self) -> int:
         return len(self._metadata)
+
+    @property
+    def sources(self) -> list[str]:
+        return sorted({item["source"] for item in self._metadata})
+
+    def _remove_sources(self, names: set[str]) -> None:
+        """Drop all chunks of the named files. The caller holds the lock."""
+        keep = [i for i, item in enumerate(self._metadata) if item["source"] not in names]
+        if len(keep) == len(self._metadata):
+            return
+        if keep:
+            vectors = np.vstack([self._index.reconstruct(i) for i in keep])
+            self._index = faiss.IndexFlatIP(vectors.shape[1])
+            self._index.add(vectors)
+        else:
+            self._index = None
+            self._index_path.unlink(missing_ok=True)
+        self._metadata = [{**self._metadata[i], "id": n} for n, i in enumerate(keep)]
+
+    def delete_document(self, name: str) -> bool:
+        with self._lock:
+            if name not in self.sources:
+                return False
+            self._remove_sources({name})
+            self._save_store()
+            return True
 
     def _load_embedding_model(self) -> SentenceTransformer:
         if self._model is None:
@@ -124,6 +150,9 @@ class RAGService:
                 show_progress_bar=False,
             ).astype("float32")
 
+            # A file uploaded again replaces its earlier version.
+            self._remove_sources({source for source, _, _ in all_chunks})
+
             if self._index is None:
                 self._index = faiss.IndexFlatIP(embeddings.shape[1])
 
@@ -145,7 +174,7 @@ class RAGService:
             self._save_store()
 
             return {
-                "ingestedDocuments": len({name for name, _ in documents}),
+                "ingestedDocuments": len({source for source, _, _ in all_chunks}),
                 "ingestedChunks": len(all_chunks),
                 "sources": sorted({source for source, _, _ in all_chunks}),
             }
@@ -256,7 +285,7 @@ class RAGService:
             pages = [page.extract_text() or "" for page in reader.pages]
             return "\n".join(pages)
 
-        return content.decode("utf-8", errors="ignore")
+        raise ValueError(f"Unsupported file type: {filename}")
 
     def _chunk_text(self, text: str, chunk_size: int = 180, overlap: int = 30) -> list[str]:
         words = text.split()
@@ -277,7 +306,7 @@ class RAGService:
 
 def build_rag_service() -> RAGService:
     return RAGService(
-        data_dir=os.getenv("RAG_DATA_DIR", "backend/data"),
+        data_dir=os.getenv("RAG_DATA_DIR", str(Path(__file__).resolve().parent / "data")),
         embedding_model=os.getenv("RAG_EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
         ollama_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
         llm_model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),

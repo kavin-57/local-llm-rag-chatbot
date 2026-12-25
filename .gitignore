@@ -4,3 +4,7 @@ venv/
 .venv/
 __pycache__/
 .env
+.env.local
+*.tsbuildinfo
+# indexed document text
+backend/data/
